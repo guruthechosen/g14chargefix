@@ -1,0 +1,27 @@
+#!/bin/sh
+# Stop charging at the limit. The G14 EC can charge straight past a limit it was
+# given while below it, but stops when the limit is dropped well under the
+# battery level, and keeps holding once the limit is put back.
+bat=/sys/class/power_supply/BAT1
+ac=/sys/class/power_supply/ACAD/online
+f=$bat/charge_control_end_threshold
+
+while :; do
+    limit=$(cat "$f")
+    cap=$(cat "$bat/capacity")
+    if [ "$(cat "$ac")" = 1 ] && [ "$(cat "$bat/status")" = Charging ] &&
+        [ "$limit" -lt 100 ] && [ "$cap" -ge "$limit" ] &&
+        [ "$(cat "$bat/current_now")" -gt 100000 ]; then
+        dip=$((limit - 25))
+        [ "$dip" -ge 20 ] || dip=20
+        # Don't die between the two writes and leave the limit low.
+        trap '' TERM
+        echo "$dip" > "$f"
+        sleep 5
+        # If the limit changed during the dip, keep the new one.
+        [ "$(cat "$f")" = "$dip" ] && echo "$limit" > "$f"
+        trap - TERM
+        logger -t asus-charge-limit "stopped charging at ${cap}% (limit ${limit}%)"
+    fi
+    sleep 60
+done
