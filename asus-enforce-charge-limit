@@ -1,27 +1,101 @@
 #!/bin/sh
-# Stop charging at the limit. The G14 EC can charge straight past a limit it was
-# given while below it, but stops when the limit is dropped well under the
-# battery level, and keeps holding once the limit is put back.
+# Keep the battery at the charge limit set with asusctl or ROG Control Center.
+# The G14 EC's own idea of the battery level drifts from the reported one, so
+# with a limit below 100 it can charge past the limit or stop a few points short.
+#  - Past the limit: drop the limit well under the battery level for 5 s, then
+#    put it back. The EC stops charging and keeps holding.
+#  - Short of it: set the limit to 100 until the battery reaches the limit, then
+#    stop it as above.
 bat=/sys/class/power_supply/BAT1
 ac=/sys/class/power_supply/ACAD/online
 f=$bat/charge_control_end_threshold
+# Holds the limit while a top-up has 100 written, so a crash can't lose it.
+state=${STATE_DIRECTORY:-/var/lib/asus-charge-limit}/topup
+
+target=     # the limit while topping up, empty otherwise
+restore=    # value to put back if the service is stopped mid-change
+short=0     # checks in a row stopped short of the limit
+idle=0      # checks in a row topping up without charging
+cooldown=0  # checks to wait before trying another top-up
+
+log() { logger -t asus-charge-limit "$*"; }
+
+quit() {
+    [ -n "$restore" ] && echo "$restore" > "$f"
+    rm -f "$state"
+    exit 0
+}
+trap quit TERM INT
+
+# Stop charging at limit $1.
+stop_at() {
+    dip=$(($1 - 25))
+    [ "$dip" -ge 20 ] || dip=20
+    restore=$1
+    echo "$dip" > "$f"
+    sleep 5
+    # If the limit changed during the dip, keep the new one.
+    [ "$(cat "$f")" = "$dip" ] && echo "$1" > "$f"
+    restore=
+}
+
+end_topup() {
+    target= restore= idle=0
+    rm -f "$state"
+}
+
+# Finish a top-up that a crash or power loss cut off.
+if [ -s "$state" ]; then
+    target=$(cat "$state") restore=$(cat "$state")
+fi
 
 while :; do
     limit=$(cat "$f")
     cap=$(cat "$bat/capacity")
-    if [ "$(cat "$ac")" = 1 ] && [ "$(cat "$bat/status")" = Charging ] &&
-        [ "$limit" -lt 100 ] && [ "$cap" -ge "$limit" ] &&
-        [ "$(cat "$bat/current_now")" -gt 100000 ]; then
-        dip=$((limit - 25))
-        [ "$dip" -ge 20 ] || dip=20
-        # Don't die between the two writes and leave the limit low.
-        trap '' TERM
-        echo "$dip" > "$f"
-        sleep 5
-        # If the limit changed during the dip, keep the new one.
-        [ "$(cat "$f")" = "$dip" ] && echo "$limit" > "$f"
-        trap - TERM
-        logger -t asus-charge-limit "stopped charging at ${cap}% (limit ${limit}%)"
+    online=$(cat "$ac")
+    cur=$(cat "$bat/current_now")
+    if [ -n "$target" ]; then
+        if [ "$limit" != 100 ]; then
+            # Changed during the top-up, so keep the new limit.
+            log "top-up ended at ${cap}%, limit changed to ${limit}%"
+            end_topup
+        elif [ "$online" != 1 ]; then
+            echo "$target" > "$f"
+            log "top-up ended at ${cap}%, charger unplugged"
+            end_topup
+        elif [ "$cap" -ge "$target" ]; then
+            stop_at "$target"
+            log "topped up to ${cap}% (limit ${target}%)"
+            end_topup
+        elif [ "$cur" -lt 100000 ]; then
+            idle=$((idle + 1))
+            if [ "$idle" -ge 20 ]; then
+                echo "$target" > "$f"
+                log "top-up gave up at ${cap}%, battery not charging"
+                end_topup
+                cooldown=60
+            fi
+        else
+            idle=0
+        fi
+    elif [ "$online" = 1 ] && [ "$limit" -lt 100 ] && [ "$cap" -ge "$limit" ] &&
+        [ "$(cat "$bat/status")" = Charging ] && [ "$cur" -gt 100000 ]; then
+        stop_at "$limit"
+        log "stopped charging at ${cap}% (limit ${limit}%)"
+    elif [ "$online" = 1 ] && [ "$limit" -lt 100 ] &&
+        [ "$cap" -le $((limit - 3)) ] && [ "$cur" -lt 50000 ]; then
+        short=$((short + 1))
+        if [ "$short" -ge 5 ] && [ "$cooldown" -le 0 ]; then
+            target=$limit restore=$limit short=0
+            echo "$limit" > "$state"
+            echo 100 > "$f"
+            log "charging stopped short at ${cap}% (limit ${limit}%), topping up"
+        fi
+    else
+        short=0
     fi
-    sleep 60
+    [ "$cooldown" -gt 0 ] && cooldown=$((cooldown - 1))
+    # Check more often while topping up, to stop close to the limit.
+    if [ -n "$target" ]; then sleep 15 & else sleep 60 & fi
+    wait $!
 done

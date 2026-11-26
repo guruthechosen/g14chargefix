@@ -4,6 +4,7 @@ After=asusd.service
 
 [Service]
 ExecStart=/usr/local/bin/asus-enforce-charge-limit
+StateDirectory=asus-charge-limit
 Restart=always
 RestartSec=10
 TimeoutStopSec=15
