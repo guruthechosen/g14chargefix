@@ -1,6 +1,8 @@
 [Unit]
 Description=Stop charging at the ASUS battery charge limit
-After=asusd.service
+# UPower copies the limit once when it starts, so start it before any dip.
+Wants=upower.service
+After=asusd.service upower.service
 
 [Service]
 ExecStart=/usr/local/bin/asus-enforce-charge-limit

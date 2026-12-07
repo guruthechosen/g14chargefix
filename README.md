@@ -64,6 +64,12 @@ There's nothing to run day to day. Set your limit in ROG Control Center, or with
 asusctl battery limit 85
 ```
 
+### Using Omarchy's (or UPower's) charge limit instead
+
+Omarchy's power panel sets the limit through UPower, which stops at 80%. That works with this fix too. UPower and asusd write the same kernel setting, and asusd saves whatever UPower writes, so ROG Control Center shows 80% as well. Use one place to set the limit, and leave the slider in ROG Control Center alone.
+
+UPower copies the limit once when it starts and writes that copy back whenever its limit is turned on. If it starts during one of the service's 5-second dips, it copies the dip value. So the service starts UPower before itself at boot, and restarts UPower if it finds UPower holding a dip value.
+
 The limit stops charging but doesn't drain the battery. If the battery is already above the limit, it stays there until you use it on battery and it drops below the limit.
 
 If you edit the script later, run `./install.sh` again to install the new copy.

@@ -37,6 +37,15 @@ stop_at() {
     # If the limit changed during the dip, keep the new one.
     [ "$(cat "$f")" = "$dip" ] && echo "$1" > "$f"
     restore=
+    # UPower copies the limit once when it starts, and writes that copy back
+    # when its limit is turned on. If it started during the dip, it copied the
+    # dip, so restart it to copy the real limit.
+    if [ "$(busctl get-property org.freedesktop.UPower \
+        /org/freedesktop/UPower/devices/battery_BAT1 \
+        org.freedesktop.UPower.Device ChargeEndThreshold 2>/dev/null)" = "u $dip" ]; then
+        systemctl try-restart upower
+        log "restarted UPower, it had copied the ${dip}% dip as its limit"
+    fi
 }
 
 end_topup() {
